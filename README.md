@@ -2,6 +2,8 @@
 
 This repository contains scripts and automation configuration to automatically update the Vivaldi browser source code in the [Vivaldi-browser repository](https://github.com/ric2b/Vivaldi-browser).
 
+![Vivaldi logo](./doc/vivaldiLogo.png)
+
 ## How it works
 
 ### Daily source check
