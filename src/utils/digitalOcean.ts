@@ -1,9 +1,5 @@
-import fs from "fs"
-import { promisify } from "util"
 import { config } from "../config"
-import { exec } from "child_process"
-
-const execAsync = promisify(exec)
+import { runSSH } from "./ssh"
 
 const BASE_URL = "https://api.digitalocean.com/v2"
 const headers = {
@@ -16,10 +12,21 @@ function asNumberIfPossible(value: string): number | string {
   return Number.isNaN(parsed) ? value : parsed
 }
 
+/** Call the Digital Ocean API, throwing if it answers with an error */
+async function callApi(path: string, init: RequestInit = {}): Promise<any> {
+  const response = await fetch(`${BASE_URL}${path}`, { ...init, headers })
+  const text = await response.text()
+  if (!response.ok) {
+    throw new Error(
+      `Digital Ocean API: ${init.method ?? "GET"} ${path} answered ${response.status}: ${text}`
+    )
+  }
+  return text ? JSON.parse(text) : undefined
+}
+
 export async function createInstance(): Promise<number> {
-  const response = await fetch(`${BASE_URL}/droplets`, {
+  const data = await callApi("/droplets", {
     method: "POST",
-    headers,
     body: JSON.stringify({
       name: "vivaldi-source-updater",
       region: "fra1",
@@ -30,25 +37,18 @@ export async function createInstance(): Promise<number> {
     }),
   })
 
-  const data = await response.json()
   return data.droplet.id
 }
 
 export async function deleteInstance(dropletId: number) {
-  await fetch(`${BASE_URL}/droplets/${dropletId}`, {
-    method: "DELETE",
-    headers,
-  })
+  await callApi(`/droplets/${dropletId}`, { method: "DELETE" })
 }
 
 /**
  * @returns List of droplets with the tag "vivaldi-source-updater"
  */
 export async function listInstances() {
-  const response = await fetch(`${BASE_URL}/droplets?tag_name=vivaldi-source-updater`, {
-    headers,
-  })
-  const data = await response.json()
+  const data = await callApi("/droplets?tag_name=vivaldi-source-updater")
   return data.droplets
 }
 
@@ -58,20 +58,10 @@ export async function listInstances() {
  * @throws An error if the droplet ID is unknown
  */
 export async function getInstanceIp(dropletId: number): Promise<string> {
-  const response = await fetch(`${BASE_URL}/droplets/${dropletId}`, { headers })
-  const data = await response.json()
-  const droplet = data.droplet
-  if (!droplet) {
-    throw new Error(`Droplet with ID ${dropletId} not found`)
-  }
+  const { droplet } = await callApi(`/droplets/${dropletId}`)
   const ipv4 = droplet.networks.v4.find((network: any) => network.type === "public")
   const ipv6 = droplet.networks.v6.find((network: any) => network.type === "public")
   return ipv4?.ip_address ?? ipv6?.ip_address ?? ""
-}
-
-export function setupSSHKey() {
-  const { sshPrivateKey } = config.digitalOcean
-  fs.writeFileSync(`${process.env.HOME}/.ssh/id_rsa`, sshPrivateKey, { mode: 0o600 })
 }
 
 /**
@@ -100,19 +90,21 @@ export async function awaitInstanceReady(
   
   console.log(`Waiting for instance ${dropletId} to be reachable through SSH...`)
   let sshReady = false
+  let lastError: unknown
   while (retryCount < maxRetryCount && !sshReady) {
     try {
-      await execAsync(
-        `ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5 root@${instanceIp} "echo 'SSH is ready'"`
-      )
+      await runSSH(instanceIp, "echo 'SSH is ready'")
       sshReady = true
     } catch (e) {
+      lastError = e
       retryCount++
       await new Promise((resolve) => setTimeout(resolve, retryPeriodMs))
     }
   }
   if (!sshReady) {
-    throw new Error(`Instance ${dropletId} was not reachable via SSH after about ${maxRetryCount * retryPeriodMs}ms.`)
+    throw new Error(
+      `Instance ${dropletId} was not reachable via SSH after ${maxRetryCount} attempts. Last error: ${lastError}`
+    )
   }
 }
 

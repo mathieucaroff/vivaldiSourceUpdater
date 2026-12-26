@@ -6,18 +6,19 @@ export class GitManager {
   private git: SimpleGit
   private repoPath: string
 
-  constructor(repoPath: string, userName: string, userEmail: string) {
+  constructor(repoPath: string) {
     this.repoPath = repoPath
+    // simpleGit throws if the directory does not exist
+    fs.mkdirSync(repoPath, { recursive: true })
     this.git = simpleGit(repoPath)
+  }
 
-    this.git.addConfig("user.name", userName, false, 'global')
-    this.git.addConfig("user.email", userEmail, false, 'global')
+  async setUser(name: string, email: string): Promise<void> {
+    await this.git.addConfig("user.name", name, false, "global")
+    await this.git.addConfig("user.email", email, false, "global")
   }
 
   async clone(url: string): Promise<void> {
-    if (!fs.existsSync(this.repoPath)) {
-      fs.mkdirSync(this.repoPath, { recursive: true })
-    }
     await this.git.clone(url, this.repoPath, ["--depth", "1"])
   }
 
@@ -32,9 +33,10 @@ export class GitManager {
     await this.git.addTag(version)
   }
 
-  async push(): Promise<void> {
+  /** Push the current branch and the given tag */
+  async push(tag: string): Promise<void> {
     await this.git.push()
-    await this.git.pushTags()
+    await this.git.push("origin", `refs/tags/${tag}`)
   }
 
   /** Move the .git folder from the repository folder to the `to` folder, as

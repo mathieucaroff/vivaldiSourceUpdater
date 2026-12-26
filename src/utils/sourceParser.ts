@@ -8,6 +8,9 @@ interface SourceArchive {
 
 export async function getSourceArchives(): Promise<SourceArchive[]> {
   const response = await fetch("https://vivaldi.com/source/")
+  if (!response.ok) {
+    throw new Error(`vivaldi.com/source answered ${response.status}`)
+  }
   const html = await response.text()
   const $ = load(html)
   const archives: SourceArchive[] = []
@@ -31,9 +34,15 @@ export async function getSourceArchives(): Promise<SourceArchive[]> {
     }
   })
 
+  // Without this check, a change of the page would look like "nothing new", forever
+  if (archives.length === 0) {
+    throw new Error("No source archive found on vivaldi.com/source, the page may have changed")
+  }
+
   return archives
 }
 
+/** @returns the archives newer than the given version, from the oldest to the newest */
 export async function getNewSourceArchives(
   lastRepositoryVersion: string
 ): Promise<SourceArchive[]> {
@@ -45,7 +54,7 @@ export async function getNewSourceArchives(
     (archive) => isNewerVersion(archive.version, lastRepositoryVersion)
   )
 
-  return newArchives
+  return newArchives.sort((a, b) => (isNewerVersion(a.version, b.version) ? 1 : -1))
 }
 
 /**

@@ -1,19 +1,17 @@
-import { exec } from "child_process"
-import { promisify } from "util"
 import {
   awaitInstanceDeletion,
   awaitInstanceReady,
   createInstance,
   deleteInstance,
   getInstanceIp,
+  listInstances,
 } from "./utils/digitalOcean"
-import { sendMail } from "./utils/email"
-import { getNewSourceArchives, getSourceArchives } from "./utils/sourceParser"
+import { parseRelayedMail, sendMail } from "./utils/email"
+import { getNewSourceArchives } from "./utils/sourceParser"
 import { getLastRepositoryVersion } from "./utils/github"
-import { config, envString } from "./config"
+import { config, dropletEnvFile } from "./config"
 import { retryAsync } from "./utils/retry"
-
-const execAsync = promisify(exec)
+import { runSSH } from "./utils/ssh"
 
 /**
  * Check for new Vivaldi source code archives on the GitHub repository,
@@ -32,6 +30,11 @@ async function sourcePublicationCheck() {
     const lastRepositoryVersion = await getLastRepositoryVersion()
 
     const newArchives = await getNewSourceArchives(lastRepositoryVersion)
+    console.log(
+      `Last repository version: ${lastRepositoryVersion}. New versions: ${
+        newArchives.map((archive) => archive.version).join(", ") || "none"
+      }`
+    )
 
     if (newArchives.length > 0) {
       // Create high-performance instance
@@ -47,7 +50,7 @@ async function sourcePublicationCheck() {
       } catch (e) {
         await sendMail(
           "FAILED Instance Creation",
-          `Instance ${dropletId} was not ready before the timeout was reached.`
+          `Instance ${dropletId} did not become ready: ${e}`
         )
         throw e
       }
@@ -78,6 +81,7 @@ async function sourcePublicationCheck() {
       )
     }
   } catch (error) {
+    process.exitCode = 1
     await sendMail("Vivaldi Source Check Error", `Error during source check: ${error}`)
     if (dropletId) {
       try {
@@ -108,36 +112,62 @@ async function setupAndStartInstance(dropletId: number) {
   // Get the IP address of the instance
   const instanceIp = await getInstanceIp(dropletId)
 
-  // Helper function to execute SSH commands
-  async function runSSH(command: string) {
-    console.log(`[SSH]: ${command}`)
-
-    let now = Date.now()
-    await execAsync(
-      `ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5 root@${instanceIp} "${command}"`
-    )
-    const elapsed = Date.now() - now
-    console.log(`Command took ${elapsed}ms`)
-  }
-
-  console.log(`Using SSH:\n    ssh root@${instanceIp}`)
+  // Wait for the first boot setup to finish, as it holds the apt lock. Its exit
+  // code is ignored because it is non-zero for mere warnings.
+  await runSSH(instanceIp, "cloud-init status --wait || true")
 
   // Install dependencies on the instance
-  await runSSH("apt-get update")
-  await retryAsync(() => runSSH("apt-get install -y nodejs npm git"), 2_000, 10) // Retry up to 5 times with a 2-second delay
+  await retryAsync(
+    () =>
+      runSSH(
+        instanceIp,
+        "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y nodejs npm git curl xz-utils"
+      ),
+    5_000,
+    10
+  )
 
-  // Install Yarn (Berry version)
-  await runSSH("npm install -g corepack")
-  await runSSH("corepack enable")
-  await runSSH("corepack prepare yarn@stable --activate")
+  // Install Yarn (Berry version). Corepack 0.33 is the last one to support the
+  // NodeJS 18 of Ubuntu 24.04. The version of yarn comes from package.json.
+  await runSSH(instanceIp, "npm install -g corepack@0.33.0 && corepack enable")
 
   // Clone the updater repository
-  await runSSH(`git clone https://github.com/${config.github.updaterRepository}.git updater`)
+  await runSSH(
+    instanceIp,
+    `git clone https://github.com/${config.github.updaterRepository}.git updater`
+  )
 
-  // Navigate to the repository, install dependencies, build, and run the updater
-  await runSSH(`cd updater && yarn install`)
-  await runSSH(`cd updater && yarn build`)
-  await runSSH(`cd updater && env ${envString} node dist/sourceUpdate.js ${dropletId}`)
+  // Install dependencies and build
+  await runSSH(
+    instanceIp,
+    "cd updater && export COREPACK_ENABLE_DOWNLOAD_PROMPT=0 && yarn install --immutable && yarn build"
+  )
+
+  // Pass the secrets through stdin so that they never appear in a command line
+  await runSSH(instanceIp, "umask 077 && cat > updater/.env", { stdin: dropletEnvFile })
+
+  // Run the updater, sending the emails that the droplet cannot send itself
+  const pendingMails: Promise<void>[] = []
+  try {
+    await runSSH(instanceIp, `cd updater && node dist/sourceUpdate.js ${dropletId}`, {
+      onLine: (line) => {
+        const mail = parseRelayedMail(line)
+        if (mail) {
+          pendingMails.push(sendMail(mail.subject, mail.body))
+        }
+      },
+    })
+  } catch (error) {
+    // The instance deletes itself at the end, which may cut the connection
+    // before the exit code is received. This is a success if it is gone.
+    await new Promise((resolve) => setTimeout(resolve, 15_000))
+    const instances = await listInstances()
+    if (instances.some((instance: any) => instance.id === dropletId)) {
+      throw error
+    }
+  } finally {
+    await Promise.all(pendingMails)
+  }
 }
 
 sourcePublicationCheck()

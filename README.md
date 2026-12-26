@@ -30,7 +30,18 @@ The system sends email notifications for:
 - Daily source check initiation
 - New source archive detection and high-performance instance creation
 - Instance activation
+- Update start, each version pushed, and errors
 - Instance deletion (both normal and security-triggered)
+
+Digital Ocean [blocks SMTP](https://docs.digitalocean.com/support/why-is-smtp-blocked/) on its instances, so the instance prints its notifications and the GitHub runner sends them.
+
+A failure to send an email does not interrupt the work, but it marks the workflow run as failed.
+
+### Debugging
+
+- Test the email configuration of your local `.env`: `yarn build && yarn test-email`
+- No email at all: check in the Actions tab that both workflows are enabled. GitHub disables scheduled workflows after 60 days without repository activity.
+- Otherwise, read the log of the workflow run. It contains every notification, the SMTP server answers, and the output of the instance.
 
 ## Environment variables
 
@@ -54,8 +65,8 @@ SMTP_USERNAME
 # SMTP password
 SMTP_PASSWORD
 
-# Github Token to get higher rate limits for checking the
-# last vivaldi source code uploaded version from github
+# Github Token, used to read the last uploaded version and to push the
+# new ones. It needs write access to the contents of ric2b/Vivaldi-browser
 GH_TOKEN
 
 # Email of git commits' author and committer
