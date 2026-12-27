@@ -30,7 +30,7 @@ export async function createInstance(): Promise<number> {
     body: JSON.stringify({
       name: "vivaldi-source-updater",
       region: "fra1",
-      size: "gd-8vcpu-32gb",
+      size: "s-4vcpu-8gb-240gb-intel",
       image: "ubuntu-24-04-x64",
       ssh_keys: [asNumberIfPossible(config.digitalOcean.sshKeyId)],
       tags: ["vivaldi-source-updater"],
