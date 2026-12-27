@@ -21,7 +21,7 @@ If new archives are found, the script:
 
 ### Daily security instance deletion
 
-A security script runs daily, one hour before the source check, to delete any running instances. This prevents instances from running too long and accumulating costs while still allowing enough time for normal operations.
+A security script runs daily at 09:00 UTC, eight hours after the source check starts, to delete any running instances. This prevents instances from running too long and accumulating costs while still allowing enough time for normal operations.
 
 ## Email Notifications
 

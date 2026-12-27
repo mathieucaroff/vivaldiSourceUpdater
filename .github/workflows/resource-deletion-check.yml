@@ -2,7 +2,9 @@ name: Resource Deletion Check
 
 on:
   schedule:
-    - cron: "0 0 * * *" # Run at midnight UTC daily
+    # Runs at 09:00 UTC every day: the source check starts at 01:00 and GitHub
+    # stops it after 6 hours at most. The rest is margin for late starts.
+    - cron: "0 9 * * *"
   workflow_dispatch: # Allow manual triggers
 
 jobs:
